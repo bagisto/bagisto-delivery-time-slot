@@ -6,109 +6,169 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
-use Webkul\Checkout\Facades\Cart;
-use Webkul\Admin\Http\Controllers\Sales\InvoiceController as BaseInvoiceController;
-use Webkul\DeliveryTimeSlot\Http\Controllers\Admin\Sales\InvoiceController;
-use Webkul\Admin\Http\Controllers\Sales\OrderController as BaseOrderController;
-use Webkul\DeliveryTimeSlot\Http\Controllers\Admin\Sales\OrderController;
-use Webkul\Admin\Http\Controllers\Sales\ShipmentController as BaseShipmentController;
-use Webkul\DeliveryTimeSlot\Http\Controllers\Admin\Sales\ShipmentController;
-use Webkul\Shop\Http\Controllers\API\OnepageController as BaseOnepageController;
+use Webkul\Admin\Listeners\Order as BaseAdminOrderListener;
+use Webkul\Core\Http\Middleware\PreventRequestsDuringMaintenance;
+use Webkul\DeliveryTimeSlot\Console\Commands\InstallDeliveryTimeSlot;
 use Webkul\DeliveryTimeSlot\Http\Controllers\Shop\API\OnepageController;
-use Webkul\Shop\Http\Controllers\Customer\Account\OrderController as BaseShopOrdeController;
-use Webkul\DeliveryTimeSlot\Http\Controllers\Shop\Account\Customer\OrderController as ShopOrderController;
+use Webkul\DeliveryTimeSlot\Http\Middleware\DeliveryTimeSlotMiddleware;
+use Webkul\DeliveryTimeSlot\Listeners\Admin\Order as DeliveryTimeSlotOrderListener;
+use Webkul\DeliveryTimeSlot\Listeners\Shop\Order as DeliveryTimeSlotShopOrderListener;
+use Webkul\DeliveryTimeSlot\Models\DeliveryTimeSlotsOrders;
+use Webkul\DeliveryTimeSlot\Models\Order as DeliveryTimeSlotOrder;
+use Webkul\Sales\Contracts\Order;
+use Webkul\Sales\Models\Order as BaseOrder;
+use Webkul\Shop\Http\Controllers\API\OnepageController as BaseOnepageController;
+use Webkul\Shop\Listeners\Order as BaseShopOrderListener;
 
 class DeliveryTimeSlotServiceProvider extends ServiceProvider
 {
     /**
+     * Register services.
+     */
+    public function register(): void
+    {
+        $this->mergeConfigFrom(
+            dirname(__DIR__).'/Config/system.php',
+            'core'
+        );
+
+        $this->mergeConfigFrom(
+            dirname(__DIR__).'/Config/acl.php',
+            'acl'
+        );
+
+        $this->mergeConfigFrom(
+            dirname(__DIR__).'/Config/vite.php',
+            'bagisto-vite.viters'
+        );
+    }
+
+    /**
      * Bootstrap services.
      *
-     * @return void
+     * The order e-mail templates under `Resources/views/admin/emails` and
+     * `Resources/views/shop/default/emails` are resolved ahead of the core `admin` and `shop` views
+     * of the same name through prepended view namespaces, instead of being published into the
+     * application where they would go stale. A theme's own views still take precedence. Every other
+     * touch point — the admin order and invoice pages, the storefront order page and the checkout
+     * slot picker — is injected at runtime through `view_render_event` listeners, so the module ships
+     * no other copy of a core Blade file.
      */
-    public function boot(Router $router)
+    public function boot(Router $router): void
     {
-        Route::middleware('web')->group( __DIR__ . '/../Routes/api.php');
-
-        Route::middleware('web')->group( __DIR__ . '/../Routes/admin-routes.php');
-
-        $this->app->register(ModuleServiceProvider::class);
+        $router->aliasMiddleware('delivery_time_slot', DeliveryTimeSlotMiddleware::class);
 
         $this->app->register(EventServiceProvider::class);
 
-        $this->app->bind(Cart::class);
+        $this->app->register(ModuleServiceProvider::class);
 
-        $this->app->bind(BaseOrderController::class, OrderController::class);
+        $this->loadMigrationsFrom(__DIR__.'/../Database/Migrations');
 
-        $this->app->bind(BaseInvoiceController::class, InvoiceController::class);
+        $this->loadTranslationsFrom(__DIR__.'/../Resources/lang', 'delivery_time_slot');
 
-        $this->app->bind(BaseShipmentController::class, ShipmentController::class);
+        $this->loadViewsFrom(__DIR__.'/../Resources/views', 'delivery_time_slot');
 
-        $this->app->bind(BaseOnepageController::class, OnepageController::class);
+        $this->app['view']->prependNamespace('admin', __DIR__.'/../Resources/views/admin');
 
-        $this->app->bind(BaseShopOrdeController::class, ShopOrderController::class);
+        $this->app['view']->prependNamespace('shop', __DIR__.'/../Resources/views/shop/default');
 
-        Blade::anonymousComponentPath(__DIR__ . '/../Resources/views/components', 'delivery-time-slot');
+        Blade::anonymousComponentPath(__DIR__.'/../Resources/views/components', 'delivery-time-slot');
 
-        $this->loadMigrationsFrom(__DIR__ . '/../Database/Migrations');
+        Route::middleware('web')->group(__DIR__.'/../Routes/admin-routes.php');
 
-        $this->loadTranslationsFrom(__DIR__ . '/../Resources/lang', 'delivery_time_slot');
+        Route::middleware(['web', 'shop', PreventRequestsDuringMaintenance::class])->group(__DIR__.'/../Routes/api.php');
 
-        $this->loadViewsFrom(__DIR__ . '/../Resources/views', 'delivery_time_slot');
+        $this->manageBindings();
 
-        /**
-         * Default Theme page override
-         */
-        $this->publishes([
-            __DIR__ . '/../Resources/views/admin/configuration/'=> resource_path('views/vendor/admin/configuration/'),
-        ]);
+        $this->manageCommands();
 
-        $this->publishes([
-            __DIR__ . '/../Resources/views/shop/default/checkout/onepage' => resource_path('views/vendor/shop/checkout/onepage'),
-        ]);
+        $this->publishAssets();
 
-        $this->publishes([
-            __DIR__ . '/../Resources/views/admin/sales/invoices' => resource_path('views/vendor/admin/sales/invoices'),
-        ]);
-
-        $this->publishes([
-            __DIR__ . '/../Resources/views/shop/default/customers/account/orders' => resource_path('views/vendor/shop/customers/account/orders'),
-        ]);
-
-        $this->publishes([
-            __DIR__ . '/../Resources/views/shop/default/emails/sales/' => resource_path('views/vendor/shop/emails/sales'),
-        ]);
-        
         $this->overrideModels();
 
-        $this->loadViewsFrom(__DIR__ . '/../Resources/views', 'delivery_time_slot');
- 
-        if (core()->getConfigData('delivery_time_slot.settings.general.enable_time_slot')) {
-           $this->mergeConfigFrom(
-              dirname(__DIR__) . '/Config/admin-menu.php', 'menu.admin'
-            );
+        $this->manageAdminMenu();
+    }
+
+    /**
+     * Manage the commands.
+     */
+    public function manageCommands(): void
+    {
+        if ($this->app->runningInConsole()) {
+            $this->commands([
+                InstallDeliveryTimeSlot::class,
+            ]);
         }
     }
 
     /**
-     * Register services.
-     *
-     * @return void
+     * Manage the bindings.
      */
-     public function register()
-     {
-        $this->mergeConfigFrom(
-            dirname(__DIR__) .'/Config/system.php',
-            'core'
-        );
-     }
-       
+    public function manageBindings(): void
+    {
+        $this->app->bind(BaseAdminOrderListener::class, DeliveryTimeSlotOrderListener::class);
+
+        $this->app->bind(BaseOnepageController::class, OnepageController::class);
+
+        $this->app->bind(BaseShopOrderListener::class, DeliveryTimeSlotShopOrderListener::class);
+    }
+
     /**
-     * Override the existing models
+     * Override the existing models.
+     *
+     * Another module may register its own order model after this one, so the slot relation used
+     * by the order e-mails is also resolved on the core model every order model extends.
      */
-    public function overrideModels()
+    public function overrideModels(): void
     {
         $this->app->concord->registerModel(
-            \Webkul\Sales\Contracts\Order::class, \Webkul\DeliveryTimeSlot\Models\Order::class
+            Order::class, DeliveryTimeSlotOrder::class
         );
+
+        BaseOrder::resolveRelationUsing(
+            'deliveryTimeSlotsOrders',
+            fn ($order) => $order->hasOne(DeliveryTimeSlotsOrders::class, 'order_id')
+        );
+    }
+
+    /**
+     * Register the admin menu entries.
+     *
+     * The menu is only relevant to admin HTTP requests of an installed store, so the configuration
+     * lookup is skipped in console and before installation, when `core_config` may not exist yet.
+     */
+    public function manageAdminMenu(): void
+    {
+        if (
+            $this->app->runningInConsole()
+            || ! file_exists(storage_path('installed'))
+        ) {
+            return;
+        }
+
+        try {
+            $enabled = core()->getConfigData('delivery_time_slot.settings.general.enable_time_slot');
+        } catch (\Throwable) {
+            return;
+        }
+
+        if (! $enabled) {
+            return;
+        }
+
+        $this->mergeConfigFrom(
+            dirname(__DIR__).'/Config/admin-menu.php',
+            'menu.admin'
+        );
+    }
+
+    /**
+     * Publish the assets.
+     */
+    protected function publishAssets(): void
+    {
+        $this->publishes([
+            __DIR__.'/../../publishable/themes' => public_path('themes'),
+        ], 'public');
     }
 }

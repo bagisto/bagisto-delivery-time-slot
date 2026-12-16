@@ -1,1 +1,20 @@
+# Dependencies
+node_modules/
+vendor/
+npm-debug.log
 /package-lock.json
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+
+# Test output
+.phpunit.result.cache
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# Playwright auth state (admin session cookies)
+.state/

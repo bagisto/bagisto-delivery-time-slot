@@ -22,7 +22,7 @@ return new class extends Migration
     public function down(): void
     {
         Schema::table('cart', function (Blueprint $table) {
-            $table->dropIfExists('delivery_time_slots');
+            $table->dropColumn('delivery_time_slots');
         });
     }
 };

@@ -8,7 +8,7 @@
             <slot></slot>
 
             <i
-                class="icon-calendar absolute top-[5px] text-[24px] text-gray-400"
+                class="absolute text-xl text-gray-400 icon-calendar top-1.5"
                 :style="'right:5px;'"
             ></i>
         </span>

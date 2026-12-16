@@ -9,20 +9,14 @@
         }
     ],
     "require": {
-        "konekt/concord": "^1.2"
+        "php": "^8.4",
+        "konekt/concord": "^1.18"
     },
     "autoload": {
         "psr-4": {
             "Webkul\\DeliveryTimeSlot\\": "src/"
         }
     },
-    "extra": {
-        "laravel": {
-            "providers": [
-                "Webkul\\DeliveryTimeSlot\\Providers\\DeliveryTimeSlotServiceProvider"
-            ],
-            "aliases": {}
-        }
-    },
-    "minimum-stability": "dev"
+    "minimum-stability": "stable",
+    "prefer-stable": true
 }

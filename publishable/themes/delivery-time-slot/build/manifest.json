@@ -1,0 +1,34 @@
+{
+  "src/Resources/assets/css/admin.css": {
+    "file": "assets/admin-DyImKLFF.css",
+    "src": "src/Resources/assets/css/admin.css",
+    "isEntry": true
+  },
+  "src/Resources/assets/css/app.css": {
+    "file": "assets/app-vdk1YNrd.css",
+    "src": "src/Resources/assets/css/app.css",
+    "isEntry": true
+  },
+  "src/Resources/assets/fonts/delivery-time.woff": {
+    "file": "assets/delivery-time-Cjn_uMZ1.woff",
+    "src": "src/Resources/assets/fonts/delivery-time.woff"
+  },
+  "src/Resources/assets/fonts/icomoon.woff": {
+    "file": "assets/icomoon-CFaaxnP_.woff",
+    "src": "src/Resources/assets/fonts/icomoon.woff"
+  },
+  "src/Resources/assets/images/Icon-PWA-Active.svg": {
+    "file": "assets/Icon-PWA-Active-D3dU5xUQ.svg",
+    "src": "src/Resources/assets/images/Icon-PWA-Active.svg"
+  },
+  "src/Resources/assets/images/Icon-PWA.svg": {
+    "file": "assets/Icon-PWA-DPfbDFVp.svg",
+    "src": "src/Resources/assets/images/Icon-PWA.svg"
+  },
+  "src/Resources/assets/js/app.js": {
+    "file": "assets/app-l0sNRNKZ.js",
+    "name": "app",
+    "src": "src/Resources/assets/js/app.js",
+    "isEntry": true
+  }
+}
