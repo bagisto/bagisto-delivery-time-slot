@@ -58,9 +58,14 @@ jobs:
         working-directory: tests/e2e-pw
         run: npm ci
 
+      # The runner image ships Microsoft's apt repository. Nothing here needs it, and an outage
+      # there fails every `apt-get update`, including the one `playwright install --with-deps` runs.
       - name: Install Playwright Browsers
         working-directory: tests/e2e-pw
-        run: npm run install:browsers
+        run: |
+          grep -rl 'packages.microsoft.com' /etc/apt/sources.list.d/ | xargs -r sudo rm -fv
+          sudo apt-get update --allow-releaseinfo-change
+          npm run install:browsers
 
       - name: Run Playwright Tests
         working-directory: tests/e2e-pw
