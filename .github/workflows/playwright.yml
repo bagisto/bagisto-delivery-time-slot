@@ -1,0 +1,85 @@
+name: Playwright Tests
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      bagisto_version:
+        description: 'Bagisto image version to test against (e.g. 2.5.2 or latest).'
+        required: false
+        default: '2.5.2'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  FORCE_COLOR: 1
+
+jobs:
+  playwright_tests:
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 60
+
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [mysql, mariadb, postgres]
+
+    name: Bagisto ${{ inputs.bagisto_version || '2.5.2' }} · ${{ matrix.db }}
+
+    env:
+      BAGISTO_VERSION: ${{ inputs.bagisto_version || '2.5.2' }}
+      BAGISTO_CONTAINER: bagisto
+      BAGISTO_PORT: 8080
+      APP_URL: http://127.0.0.1:8080
+      TZ: Asia/Kolkata
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Bagisto
+        env:
+          BAGISTO_IMAGE: webkul/bagisto:${{ env.BAGISTO_VERSION }}-nginx-${{ matrix.db }}
+        run: bash .github/scripts/boot-bagisto.sh
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install Node.js Dependencies
+        working-directory: tests/e2e-pw
+        run: npm ci
+
+      - name: Install Playwright Browsers
+        working-directory: tests/e2e-pw
+        run: npm run install:browsers
+
+      - name: Run Playwright Tests
+        working-directory: tests/e2e-pw
+        run: npm test
+
+      - name: Collect Server Logs
+        if: always()
+        run: |
+          mkdir -p server-logs
+          docker logs "${BAGISTO_CONTAINER}" > server-logs/container.log 2>&1 || true
+          docker cp "${BAGISTO_CONTAINER}:/var/www/bagisto/storage/logs/." server-logs/ 2>/dev/null || true
+
+      - name: Upload Test Results
+        uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: delivery-time-slot-${{ matrix.db }}-${{ github.run_id }}
+          path: |
+            tests/e2e-pw/playwright-report
+            tests/e2e-pw/test-results
+            server-logs
+          retention-days: 1

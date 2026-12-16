@@ -2,6 +2,4 @@
 
 namespace Webkul\DeliveryTimeSlot\Contracts;
 
-interface DeliveryTimeSlotsOrders
-{
-}
+interface DeliveryTimeSlotsOrders {}

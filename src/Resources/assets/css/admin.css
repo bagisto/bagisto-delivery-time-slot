@@ -1,15 +1,18 @@
-@tailwind components;
-
 @font-face {
     font-family: "icomoon";
-    src:url('../fonts/icomoon.woff?2z1zho') format('woff');
+    src: url('../fonts/icomoon.woff?2z1zho') format('woff');
     font-weight: normal;
     font-style: normal;
     font-display: block;
 }
 
-@layer components{
-    [class^="icon1-"], [class*=" icon1-"] {
+/*
+ * The icons sit in the `components` layer the admin bundle declares, so its utilities, such as
+ * `text-white` on the active menu item, still take precedence over the default icon colour.
+ */
+@layer components {
+    [class^="icon1-"],
+    [class*=" icon1-"] {
         /* use !important to prevent issues with browser extensions that change fonts */
         font-family: 'icomoon' !important;
         speak: never;
@@ -19,14 +22,14 @@
         text-transform: none;
         line-height: 1;
         color: #6b7280;
-      
+
         /* Better Font Rendering =========== */
         -webkit-font-smoothing: antialiased;
         -moz-osx-font-smoothing: grayscale;
     }
-    
+
     html.dark [class^="icon1-"],
-    html.dark [class*=" icon1-"]{
+    html.dark [class*=" icon1-"] {
         color: #d1d5db;
     }
 

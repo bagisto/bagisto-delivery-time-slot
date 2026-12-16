@@ -3,333 +3,272 @@
 namespace Webkul\DeliveryTimeSlot\Http\Controllers\Shop\API;
 
 use Carbon\Carbon;
-use Illuminate\Http\Response;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
 use Webkul\Checkout\Facades\Cart;
-use Webkul\Payment\Facades\Payment;
-use Webkul\Shipping\Facades\Shipping;
-use Webkul\Shop\Http\Resources\CartResource;
-use Webkul\Sales\Repositories\OrderRepository;
-use Webkul\DeliveryTimeSlot\Cart as deliveryCart;
 use Webkul\Customer\Repositories\CustomerRepository;
-use Webkul\Shop\Http\Requests\Customer\CustomerAddressForm;
-use Webkul\DeliveryTimeSlot\Repositories\DeliveryTimeSlotsRepository;
+use Webkul\DeliveryTimeSlot\Cart as DeliveryCart;
+use Webkul\DeliveryTimeSlot\Enums\TimeFormatEnum;
 use Webkul\DeliveryTimeSlot\Repositories\DeliveryTimeSlotsOrdersRepository;
-use Webkul\DeliveryTimeSlot\Repositories\OrderRepository as TimeSlotOrderRepository;
+use Webkul\DeliveryTimeSlot\Repositories\DeliveryTimeSlotsRepository;
+use Webkul\Payment\Facades\Payment;
+use Webkul\Sales\Repositories\OrderRepository;
 use Webkul\Shop\Http\Controllers\API\OnepageController as BaseOnepageController;
 
 class OnepageController extends BaseOnepageController
-{ 
+{
     /**
-     * Default Message.
-     * @var string
+     * The message shown when no slot is available, as configured by the admin.
      */
-    protected $defaultMessage;
+    protected ?string $defaultMessage;
 
     /**
-     * Get Selected Days
-     * @var string
+     * The configured time display format.
      */
-    protected $selectedDays;
-
-    /**
-     * Default Date Format
-     * @var string
-     */
-    protected $timeFormat;
+    protected ?string $timeFormat;
 
     /**
      * Create a new controller instance.
-     *
-     * @return void
      */
     public function __construct(
-        protected OrderRepository $orderRepository,
         protected CustomerRepository $customerRepository,
-        protected DeliveryTimeSlotsRepository $timeSlotsRepository,
+        protected DeliveryCart $deliveryCart,
         protected DeliveryTimeSlotsOrdersRepository $deliveryTimeSlotsOrdersRepository,
-        protected TimeSlotOrderRepository $timeSlotOrderRepository,
-        protected deliveryCart $deliveryCart,
+        protected DeliveryTimeSlotsRepository $timeSlotsRepository,
+        protected OrderRepository $orderRepository,
     ) {
         $this->timeFormat = core()->getConfigData('delivery_time_slot.settings.general.time_format');
 
         $this->defaultMessage = core()->getConfigData('delivery_time_slot.settings.general.time_slot_error_message');
-        
-        $this->selectedDays = core()->getConfigData('delivery_time_slot.settings.general.allowed_days');
     }
 
     /**
-     * Return order short summary.
+     * Get the delivery time slots a customer can currently choose from, grouped by date.
+     *
+     * A slot is offered when it is active and its date is at least `minimum_time_required` days
+     * away (read per weekday; the last slot of a weekday wins). The admin picks each slot's date
+     * directly, so no weekday filter applies. The window is a count of distinct dates, not of
+     * slots: a date holding several windows takes one place, so "Display Total Days" yields that
+     * many dates. It is not a calendar range either —
+     * dates in a later month are included as long as they are among the next `total_days` dates
+     * that actually have slots, and fewer dates are returned when fewer exist. Slots are sorted by
+     * date, then start time, because the repository returns them in insertion order.
      */
-    public function summary(): JsonResource
+    public function getDeliveryTimeSlots(): array
     {
-        $cart = Cart::getCart();
+        $message = trans('delivery_time_slot::app.shop.checkout.message');
 
-        return new CartResource($cart);
+        $totalDays = (int) core()->getConfigData('delivery_time_slot.settings.general.total_days');
+
+        $adminSlots = $this->timeSlotsRepository->findWhere(['status' => 1])->toArray();
+
+        if (empty($adminSlots)) {
+            return [
+                'SlotsNotAvailable' => true,
+                'message' => ! empty($this->defaultMessage) ? $this->defaultMessage : $message,
+            ];
+        }
+
+        $minByDay = [];
+
+        foreach ($adminSlots as $adminSlot) {
+            $minByDay[$adminSlot['delivery_day']] = (int) $adminSlot['minimum_time_required'];
+        }
+
+        $validSlots = array_filter($adminSlots, function ($slot) use ($minByDay) {
+            $minDate = Carbon::today()->addDays($minByDay[$slot['delivery_day']] ?? 0)->format('Y-m-d');
+
+            return $minDate <= $slot['delivery_date'];
+        });
+
+        if (empty($validSlots)) {
+            return [
+                'SlotsNotAvailable' => true,
+                'message' => $message,
+            ];
+        }
+
+        $dates = array_values(array_unique(array_column($validSlots, 'delivery_date')));
+
+        sort($dates);
+
+        $dates = array_slice($dates, 0, $totalDays);
+
+        $filteredSlots = array_filter($validSlots, fn ($slot) => in_array($slot['delivery_date'], $dates));
+
+        usort($filteredSlots, fn ($a, $b) => [$a['delivery_date'], $a['start_time']] <=> [$b['delivery_date'], $b['start_time']]);
+
+        $bookedCounts = $this->deliveryTimeSlotsOrdersRepository->getBookedCounts(array_column($filteredSlots, 'id'));
+
+        $locale = core()->getCurrentLocale()->code;
+
+        $timezone = config('app.timezone');
+
+        $dateFormatter = new \IntlDateFormatter($locale, \IntlDateFormatter::LONG, \IntlDateFormatter::NONE, $timezone);
+
+        $timeFormatter = new \IntlDateFormatter($locale, \IntlDateFormatter::NONE, \IntlDateFormatter::SHORT, $timezone);
+
+        if ($this->timeFormat !== TimeFormatEnum::TWELVE_HOURS->value) {
+            $timeFormatter->setPattern('HH:mm');
+        }
+
+        $finalSlots = ['SlotsNotAvailable' => false];
+
+        foreach ($filteredSlots as $slot) {
+            $deliveryDate = Carbon::parse($slot['delivery_date']);
+
+            $slot['delivery_day'] = $deliveryDate->copy()->locale($locale)->translatedFormat('l');
+
+            $slot['delivery_date'] = $dateFormatter->format($deliveryDate);
+
+            $slot['start_time'] = $timeFormatter->format(Carbon::parse($slot['start_time']));
+
+            $slot['end_time'] = $timeFormatter->format(Carbon::parse($slot['end_time']));
+
+            $slot['quota'] = $bookedCounts[$slot['id']] ?? 0;
+
+            $finalSlots['slots'][$slot['delivery_day'].'/'.$slot['delivery_date']][] = $slot;
+        }
+
+        return $finalSlots;
     }
 
     /**
-     * Store customer address.
+     * Return available delivery slots (and the cart's current selection) for the checkout component.
      */
-    public function storeAddress(CustomerAddressForm $request): JsonResource
-    {  
-        $data = $request->all();  
+    public function availableSlots(): JsonResponse
+    {
+        $data = $this->getDeliveryTimeSlots();
 
-        if (
-            ! auth()->guard('customer')->check()
-            && ! Cart::getCart()->hasGuestCheckoutItems()
-        ) {
-            return new JsonResource([
-                'redirect' => true,
-                'data'     => route('shop.customer.session.index'),
-            ]);
-        }
-
-        $data['billing']['address1'] = implode(PHP_EOL, $data['billing']['address1']);
-
-        $data['shipping']['address1'] = implode(PHP_EOL, $data['shipping']['address1']);
-
-        if (
-            Cart::hasError()
-            || ! Cart::saveCustomerAddress($data)
-        ) {
-            return new JsonResource([
-                'redirect' => true,
-                'data'     => route('shop.checkout.cart.index'),
-            ]);
-        }
-
-        $cart = Cart::getCart();
-       
-        Cart::collectTotals();
-
-        if ($cart->haveStockableItems()) {
-            if (! $rates = Shipping::collectRates()) {
-                return new JsonResource([
-                    'redirect' => true,
-                    'data'     => route('shop.checkout.cart.index'),
-                ]);
-            }
-
-            if ($timeSlotData = $this->getDeliveryTimeSlots()) {
-                $rates['sellersTimeSlots'] = $timeSlotData;
-            }
-
-            return new JsonResource([
-                'redirect'  => false,
-                'data'      => $rates,
-            ]);
-        } 
-
-        return new JsonResource([
-            'redirect' => false,
-            'data'     => Payment::getSupportedPaymentMethods(),
+        return new JsonResponse([
+            'success' => empty($data['SlotsNotAvailable']),
+            'message' => $data['message'] ?? null,
+            'slots' => $data['slots'] ?? [],
+            'selected' => Cart::getCart()?->delivery_time_slots,
         ]);
     }
 
     /**
-     * Get Time Slots.
-     * 
-     * @return array
-     */
-    private function getDeliveryTimeSlots() 
-    {
-        $timeSlots = [];
-
-        $message = trans('delivery_time_slot::app.shop.checkout.message');
-
-        $totalDaysCountByAdmin = (int)core()->getConfigData('delivery_time_slot.settings.general.total_days');
-
-        $adminSlots = $this->timeSlotsRepository->findWhere([
-            'status' => 1,
-        ])->toArray();
-
-        if (empty($adminSlots)) {
-            if (! empty($this->defaultMessage)) {
-                $message = $this->defaultMessage ;
-            }
-              
-            $timeSlots['SlotsNotAvailable'] = true;
-
-            $timeSlots['message'] = $message;
-
-            return $timeSlots;
-        }
-
-        /** Admin time slots */
-        foreach ($adminSlots as $adminSlot) {
-            $minimumRequiredTime = $this->timeSlotsRepository->findWhere([
-                'delivery_day' => $adminSlot['delivery_day'],
-                'status'       => 1,
-            ])->last();
-
-            $minimumTime = $minimumRequiredTime->minimum_time_required;
-
-            $timeSlotDate = Carbon::parse(date('Y-m-d'))->addDays($minimumTime)->format('Y-m-d');
-      
-            if ($timeSlotDate <= $adminSlot['delivery_date']) {
-                $timeSlots['Slots'][] = $adminSlot;
-
-                $timeSlots['SlotsNotAvailable'] = false;
-            }
-        }
-
-        $slots = [];
-
-        $dateArray = [];
-
-        $adminAllowedDays = explode(',', $this->selectedDays);
-        
-        foreach ($timeSlots['Slots'] ?? [] as $timeSlot) {
-           if (in_array($timeSlot['delivery_day'], $adminAllowedDays)) {
-               $slots[] = $timeSlot;
-
-               $dateArray[] = $timeSlot['delivery_date'];
-           }
-        }
-
-        sort($dateArray);
-
-        if (count($slots) > $totalDaysCountByAdmin) {
-            $noOfDays = count($slots) - $totalDaysCountByAdmin;
-
-            for ($i = 0; $i < $noOfDays; $i++) {
-                array_pop($dateArray);
-            }
-        }
-
-        $filteredSlots = [];
-
-        foreach ($slots as $slot) {
-            if (in_array($slot['delivery_date'], $dateArray)) {
-                $filteredSlots[] = $slot;
-            }
-        }
-
-        $finalTimeSlots = [];
-
-       foreach ($filteredSlots as $timeSlot) {
-            $timeSlot['delivery_day'] = ucfirst($timeSlot['delivery_day']);
-
-            $timeSlot['delivery_date'] = Carbon::parse($timeSlot['delivery_date'])->format('F d, Y');
-             
-            $timeStamp1 = strtotime($timeSlot['start_time']);
-
-            $timeStamp2 = strtotime($timeSlot['end_time']);
-
-            $timeSlot['start_time'] = date('H:i A', $timeStamp1);
-
-            $timeSlot['end_time'] = date('H:i A', $timeStamp2);
-         
-            if ($this->timeFormat == "12 hours") { 
-                $timeSlot['start_time'] = date('h:i A', $timeStamp1);
-
-                $timeSlot['end_time'] = date('h:i A', $timeStamp2);  
-            }
-
-            $deliveryQuotasCount = $this->deliveryTimeSlotsOrdersRepository->findWhere([
-                'time_slot_id' => $timeSlot['id'],
-            ])->count();
-
-            $timeSlot['quota']= $deliveryQuotasCount;
-
-            $index = [
-                $timeSlot['delivery_day'], 
-                $timeSlot['delivery_date']
-            ];
-
-            $formattedIndex = implode('/',  $index);
-
-            $finalTimeSlots['slots'][$formattedIndex][] = $timeSlot;
-
-            $finalTimeSlots['SlotsNotAvailable'] = $timeSlots['SlotsNotAvailable'];
-        }
-
-        if (empty($finalTimeSlots)) {
-            if (! empty( $this->defaultMessage )) {
-                $message = $this->defaultMessage ;
-            }
-
-            $timeSlots['SlotsNotAvailable'] = true;
-
-            $timeSlots['message'] = $message;
-
-            $finalTimeSlots = $timeSlots;
-        }
-    
-        return $finalTimeSlots;
-    }
-
-    /**
-     * Store delivery method.
+     * Save the chosen delivery slot on the cart.
      *
-     * @return \Illuminate\Http\Response
+     * The slot must still be on offer (active, inside the date window) and have a place left, so a
+     * crafted request or a slot that filled up after the page loaded cannot be booked: a quota of 0
+     * is never bookable and a null quota is unlimited.
      */
-    public function storeDeliveryTime()
+    public function storeDeliveryTime(): JsonResponse
     {
-        $deliveryTimeSlotId = request()->get('deliverySlotId');
+        $deliveryTimeSlotId = request()->validate([
+            'deliverySlotId' => ['required', 'integer'],
+        ])['deliverySlotId'];
 
-        $deliveryTimeSlot = $this->timeSlotsRepository->findOneByField('id', $deliveryTimeSlotId);
+        $deliveryTimeSlot = $this->timeSlotsRepository->find($deliveryTimeSlotId);
 
         if (
             Cart::hasError()
-            || ! $deliveryTimeSlotId
-            || !  $this->deliveryCart->saveDeliveryMethod($deliveryTimeSlot)
+            || ! $deliveryTimeSlot
         ) {
-            return response()->json([
+            return new JsonResponse([
                 'redirect_url' => route('shop.checkout.cart.index'),
             ], Response::HTTP_FORBIDDEN);
         }
 
+        if (! $this->isBookable($deliveryTimeSlot->id)) {
+            return new JsonResponse([
+                'message' => trans('delivery_time_slot::app.shop.checkout.message'),
+            ], Response::HTTP_FORBIDDEN);
+        }
+
+        Event::dispatch('delivery_time_slot.cart.save.before', $deliveryTimeSlot);
+
+        if (! $this->deliveryCart->saveDeliveryMethod($deliveryTimeSlot)) {
+            return new JsonResponse([
+                'redirect_url' => route('shop.checkout.cart.index'),
+            ], Response::HTTP_FORBIDDEN);
+        }
+
+        Event::dispatch('delivery_time_slot.cart.save.after', $deliveryTimeSlot);
+
         Cart::collectTotals();
 
-        return response()->json(Payment::getSupportedPaymentMethods());
+        return new JsonResponse(Payment::getSupportedPaymentMethods());
     }
 
     /**
-     * Store order
+     * Whether the slot is on offer right now and still has a place left.
      */
-    public function storeOrder(): JsonResource
+    public function isBookable(int $slotId): bool
     {
-        if (Cart::hasError()) {
-            return new JsonResource([
-                'redirect'     => true,
-                'redirect_url' => route('shop.checkout.cart.index'),
-            ]);
+        $slot = collect($this->getDeliveryTimeSlots()['slots'] ?? [])
+            ->flatten(1)
+            ->firstWhere('id', $slotId);
+
+        if (! $slot) {
+            return false;
         }
 
-        Cart::collectTotals();
+        return is_null($slot['time_delivery_quota'])
+            || $slot['quota'] < $slot['time_delivery_quota'];
+    }
 
-        $this->validateOrder();
-
-        $cart = Cart::getCart();
-           
-        if ($redirectUrl = Payment::getRedirectUrl($cart)) {
-            return new JsonResource([
-                'redirect'     => true,
-                'redirect_url' => $redirectUrl,
-            ]);
+    /**
+     * Whether a delivery slot must be chosen for this cart: the feature is on, the cart ships
+     * something (the picker renders only with the shipping step) and slots are available.
+     */
+    public function isSlotRequired(): bool
+    {
+        if (
+            ! core()->getConfigData('delivery_time_slot.settings.general.enable_time_slot')
+            || ! Cart::getCart()?->haveStockableItems()
+        ) {
+            return false;
         }
 
-        $order = $this->orderRepository->create(Cart::prepareDataForOrder());;
-    
-        if (core()->getConfigData('delivery_time_slot.settings.general.enable_time_slot')) {
-            $deliveryCart = $this->deliveryCart->prepareDataForOrder() ?? null;
+        $data = $this->getDeliveryTimeSlots();
 
-            $deliveryCart['order_id'] = $order->id;
-      
-            $this->deliveryTimeSlotsOrdersRepository->create($deliveryCart);
+        return empty($data['SlotsNotAvailable'])
+            && ! empty($data['slots']);
+    }
+
+    /**
+     * Place the order, refusing it when a delivery slot is required but none was chosen.
+     *
+     * This is the server side of the mandatory-slot gate; the checkout component only hides the
+     * payment step, which a crafted request could skip. The chosen slot is checked again here, as
+     * it may have filled up, gone inactive or been deleted since it was saved on the cart, under a
+     * lock per slot so two orders placed at once cannot both take its last place.
+     */
+    public function storeOrder(): JsonResource|JsonResponse
+    {
+        if (! $this->isSlotRequired()) {
+            return parent::storeOrder();
         }
 
-        Cart::deActivateCart();
+        $slotId = Cart::getCart()->delivery_time_slots;
 
-        Cart::activateCartIfSessionHasDeactivatedCartId();
-  
-        session()->flash('order', $order);
-        
-        return new JsonResource([
-            'redirect'     => false,
-            'redirect_url' => route('shop.checkout.onepage.success'),
-        ]);
+        if (empty($slotId)) {
+            return new JsonResponse([
+                'message' => trans('delivery_time_slot::app.shop.checkout.select-slot'),
+            ], Response::HTTP_FORBIDDEN);
+        }
+
+        try {
+            return Cache::lock('delivery_time_slot.book.'.$slotId, 30)->block(10, function () use ($slotId) {
+                if (! $this->isBookable((int) $slotId)) {
+                    return new JsonResponse([
+                        'message' => trans('delivery_time_slot::app.shop.checkout.message'),
+                    ], Response::HTTP_FORBIDDEN);
+                }
+
+                return parent::storeOrder();
+            });
+        } catch (LockTimeoutException) {
+            return new JsonResponse([
+                'message' => trans('delivery_time_slot::app.shop.checkout.message'),
+            ], Response::HTTP_CONFLICT);
+        }
     }
 }

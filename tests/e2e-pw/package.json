@@ -1,0 +1,28 @@
+{
+  "name": "e2e-pw",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "install:browsers": "playwright install --with-deps chromium",
+    "test": "playwright test --config=playwright.config.ts",
+    "test:headed": "playwright test --config=playwright.config.ts --headed",
+    "test:ui": "playwright test --config=playwright.config.ts --ui",
+    "test:debug": "playwright test --config=playwright.config.ts --debug",
+    "test:slots": "playwright test --config=playwright.config.ts tests/02_add-time-slot.spec.ts tests/13_slot-management.spec.ts",
+    "test:checkout": "playwright test --config=playwright.config.ts tests/10_checkout.spec.ts",
+    "report": "playwright show-report"
+  },
+  "keywords": [],
+  "type": "module",
+  "author": "",
+  "license": "ISC",
+  "description": "End-to-end tests for the Delivery Time Slot module.",
+  "devDependencies": {
+    "@playwright/test": "1.64.0",
+    "@types/node": "^22.15.32",
+    "find-up": "^8.0.0"
+  },
+  "dependencies": {
+    "dotenv": "^16.6.1"
+  }
+}

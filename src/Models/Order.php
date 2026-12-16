@@ -2,39 +2,33 @@
 
 namespace Webkul\DeliveryTimeSlot\Models;
 
-use Webkul\Sales\Models\OrderItemProxy;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Webkul\Sales\Models\Order as OrderBaseModel;
-use Webkul\DeliveryTimeSlot\Models\DeliveryTimeSlotsOrders;
-use Webkul\DeliveryTimeSlot\Models\DeliveryTimeSlotsOrdersProxy;
+use Webkul\Sales\Models\OrderItemProxy;
 
 class Order extends OrderBaseModel
 {
     /**
-     * Get the delieveryInfo associated with order.
-     * 
-     * @return void
+     * Get the delivery slot booked with the order.
      */
-    public function deliveryTimeSlotsOrders()
+    public function deliveryTimeSlotsOrders(): HasOne
     {
         return $this->hasOne(DeliveryTimeSlotsOrders::class);
     }
 
     /**
-     * Get time slots
-     * 
-     * @return void
+     * Get the top-level order items.
      */
-    public function orderItems()
+    public function orderItems(): HasMany
     {
         return $this->hasMany(OrderItemProxy::modelClass(), 'order_id')->whereNull('parent_id');
     }
 
     /**
-     * Get time slots.
-     * 
-     * @return void
+     * Get the delivery slots booked with the order.
      */
-    public function orderSlots()
+    public function orderSlots(): HasMany
     {
         return $this->hasMany(DeliveryTimeSlotsOrdersProxy::modelClass());
     }
